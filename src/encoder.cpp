@@ -364,18 +364,18 @@ static void on_encoder_update(int16_t raw)
           // The opener reversed a close (safety reversal or obstruction). Never stop or close it again.
           ESP_LOGI(TAG, "Door moved opposite to a close; leaving it to the opener");
           encoder_received(stable_motion);
-          enc_last_pulse_ms_ = _millis();
-          enc_watchdog_armed_ = true;
-          return;
         }
-        ESP_LOGD(TAG, "Wrong direction detected (wanted %s, got %s); stopping door to correct", DIRECTION_STR(intended), DOOR_STATE(instant_motion));
+        else
+        {
+          ESP_LOGD(TAG, "Wrong direction detected (wanted %s, got %s); stopping door to correct", DIRECTION_STR(intended), DOOR_STATE(instant_motion));
 
-        directionChange.detach(); // just in case!
-        directionChange.once_ms(500, []()
-                                { stop_door(); });
-        // Defer the retry to check_encoder_stopped()
-        enc_dir_correction_pending_ = true;
-        enc_dir_correction_intended_ = intended;
+          directionChange.detach(); // just in case!
+          directionChange.once_ms(500, []()
+                                  { stop_door(); });
+          // Defer the retry to check_encoder_stopped()
+          enc_dir_correction_pending_ = true;
+          enc_dir_correction_intended_ = intended;
+        }
       }
       else if (correct)
       {
