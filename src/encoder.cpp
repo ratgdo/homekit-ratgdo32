@@ -359,14 +359,23 @@ static void on_encoder_update(int16_t raw)
         wrong_dir_count = 0; // reset the counter after handling the correction
         direction_t intended = enc_intended_dir_;
         enc_intended_dir_ = DIR_NONE; // clear — correction is firing
-        ESP_LOGD(TAG, "Wrong direction detected (wanted %s, got %s); stopping door to correct", DIRECTION_STR(intended), DOOR_STATE(instant_motion));
+        if (intended == DIR_CLOSING)
+        {
+          // The opener reversed a close (safety reversal or obstruction). Never stop or close it again.
+          ESP_LOGI(TAG, "Door moved opposite to a close; leaving it to the opener");
+          encoder_received(stable_motion);
+        }
+        else
+        {
+          ESP_LOGD(TAG, "Wrong direction detected (wanted %s, got %s); stopping door to correct", DIRECTION_STR(intended), DOOR_STATE(instant_motion));
 
-        directionChange.detach(); // just in case!
-        directionChange.once_ms(500, []()
-                                { stop_door(); });
-        // Defer the retry to check_encoder_stopped()
-        enc_dir_correction_pending_ = true;
-        enc_dir_correction_intended_ = intended;
+          directionChange.detach(); // just in case!
+          directionChange.once_ms(500, []()
+                                  { stop_door(); });
+          // Defer the retry to check_encoder_stopped()
+          enc_dir_correction_pending_ = true;
+          enc_dir_correction_intended_ = intended;
+        }
       }
       else if (correct)
       {
