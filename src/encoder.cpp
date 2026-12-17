@@ -185,6 +185,29 @@ static void encoder_received(GarageDoorCurrentState door_state)
     garage_door.encoder_door_position = 100;
   // else will be OPENING, CLOSING or STOPPED, we do not update encoder_door_position here.
 
+  if (doorControlType == DOOR_CONTROL_DRY_CONTACT)
+  {
+    // On dry contact encoder setups there are no limit switches or protocol door status,
+    // so apply OPEN, CLOSED, and STOPPED directly rather than gating on manuallyOperated.
+    // Still debounce OPENING/CLOSING by PROTOCOL_STALE_MS so a single-step wobble at a limit
+    // is not reported as moving.
+    if (door_state == GarageDoorCurrentState::CURR_OPENING || door_state == GarageDoorCurrentState::CURR_CLOSING)
+    {
+      if (encoder_motion_onset_ms_ == 0)
+      {
+        encoder_motion_onset_ms_ = _millis();
+      }
+      else if (_millis() - encoder_motion_onset_ms_ > PROTOCOL_STALE_MS)
+      {
+        update_door_state(door_state);
+      }
+      return;
+    }
+    encoder_motion_onset_ms_ = 0;
+    update_door_state(door_state);
+    return;
+  }
+
   if (proto_state == (GarageDoorCurrentState)0xFF)
   {
     update_door_state(door_state);
@@ -535,6 +558,24 @@ static void check_encoder_stopped()
       update_pref = true;
       ESP_LOGD(TAG, "CLOSED boundary extended to %d (min=%d max=%d)", enc_last_, enc_min_, enc_max_);
       encoder_received(GarageDoorCurrentState::CURR_CLOSED);
+    }
+    else if (dist_closed <= 1 && dist_closed <= dist_open)
+    {
+      // Within 1 step of the CLOSED boundary after a wobble away from it: still closed,
+      // matching the 1-step tolerance used at startup. Save position so reboot restores this end.
+      enc_min_ = std::min(enc_min_, enc_last_);
+      enc_max_ = std::max(enc_max_, enc_last_);
+      update_pref = true;
+      encoder_received(GarageDoorCurrentState::CURR_CLOSED);
+    }
+    else if (dist_open <= 1 && dist_open < dist_closed)
+    {
+      // Within 1 step of the OPEN boundary after a wobble away from it: still open,
+      // matching the 1-step tolerance used at startup. Save position so reboot restores this end.
+      enc_min_ = std::min(enc_min_, enc_last_);
+      enc_max_ = std::max(enc_max_, enc_last_);
+      update_pref = true;
+      encoder_received(GarageDoorCurrentState::CURR_OPEN);
     }
     else
     {
