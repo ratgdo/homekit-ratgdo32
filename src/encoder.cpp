@@ -66,9 +66,11 @@ static direction_t enc_intended_dir_ = DIR_NONE; // +1 = open commanded, -1 = cl
 static bool enc_dir_correction_pending_ = false;
 static direction_t enc_dir_correction_intended_ = DIR_NONE;
 
-static constexpr uint32_t ENC_STOPPED_WATCHDOG_MS = 2000; // Maximum expected gap between encoder pulses during door travel,
-                                                          // plus a safety margin. If no pulse arrives within this window the
-                                                          // door is declared stopped.
+// Wait after the last encoder step before the door is declared stopped: twice the door's step gap,
+// within these bounds
+static constexpr uint32_t ENC_STOPPED_WATCHDOG_MIN_MS = 2000;
+static constexpr uint32_t ENC_STOPPED_WATCHDOG_MAX_MS = 10000;
+static_assert(ENC_STOPPED_WATCHDOG_MAX_MS <= UINT16_MAX, "encoder step gaps must fit in uint16_t");
 
 static constexpr int8_t ENC_DIRECTION_CHANGE_THRESHOLD = 3; // Number of consecutive ISR pulses in the opposite direction
                                                             // required to confirm a real direction reversal mid-travel.
@@ -81,7 +83,24 @@ static constexpr uint32_t PROTOCOL_STALE_MS = 500;
 static uint32_t encoder_motion_onset_ms_ = 0;
 
 static _millis_t enc_last_pulse_ms_ = 0;
+static uint16_t enc_step_gap_ms_ = 0; // largest step gap from the last completed move
+static uint16_t enc_move_gap_ms_ = 0; // largest step gap inside the current move
+static bool enc_resumed_ = false;     // true if a move carried on soon after a stop in the same direction
 static bool enc_watchdog_armed_ = false;
+
+static uint32_t encoder_stopped_watchdog_ms()
+{
+  // Twice the largest step gap seen, from the last completed move or this one. Until a gap has
+  // been measured (first move after boot, or a move resumed right after a stop) wait the full
+  // cap, so a slow door is not cut off before its next step.
+  if (enc_resumed_ && enc_move_gap_ms_ == 0)
+  {
+    return ENC_STOPPED_WATCHDOG_MAX_MS;
+  }
+  const uint32_t gap_ms = std::max(enc_step_gap_ms_, enc_move_gap_ms_);
+  return gap_ms == 0 ? ENC_STOPPED_WATCHDOG_MAX_MS
+                     : std::clamp(2 * gap_ms, ENC_STOPPED_WATCHDOG_MIN_MS, ENC_STOPPED_WATCHDOG_MAX_MS);
+}
 
 // ─── NVS persistence ─────────────────────────────────────────────────────────
 
@@ -261,7 +280,7 @@ void protocol_received_state(GarageDoorCurrentState door_state)
 
 // ─── on_encoder_update ───────────────────────────────────────────────────────
 
-static void on_encoder_update(int16_t raw)
+static void on_encoder_update(int16_t raw, _millis_t now_ms)
 {
   int16_t delta = static_cast<int16_t>(raw - enc_last_);
   enc_last_ = raw;
@@ -270,7 +289,13 @@ static void on_encoder_update(int16_t raw)
     return;
 
   // Track direction so check_encoder_stopped knows which boundary we hit.
+  const direction_t prev_dir = enc_last_dir_;
   enc_last_dir_ = (delta > 0) ? DIR_OPENING : DIR_CLOSING;
+  const _millis_t step_gap_ms = now_ms - enc_last_pulse_ms_;
+  const bool resumed = enc_travel_dir_ == DIR_NONE && enc_last_pulse_ms_ != 0 &&
+                       step_gap_ms < ENC_STOPPED_WATCHDOG_MAX_MS && enc_last_dir_ == prev_dir;
+  const bool continuing = enc_travel_dir_ != DIR_NONE;
+  enc_last_pulse_ms_ = now_ms;
 
   // Latch the travel direction from the first step of each move.
   // Subsequent steps opposite to the dominant direction are counted; only after
@@ -292,6 +317,21 @@ static void on_encoder_update(int16_t raw)
   else
   {
     enc_reverse_count_ = 0; // step agrees with dominant direction; reset counter
+  }
+
+  // Learn how slowly this door steps, so the stopped watchdog does not fire between two steps.
+  // Only gaps inside one move that continue the direction of travel count (not hover or
+  // oscillation at a limit).
+  if (continuing && enc_last_dir_ == prev_dir && enc_last_dir_ == enc_travel_dir_)
+  {
+    const uint16_t clamped_gap = static_cast<uint16_t>(std::min<_millis_t>(step_gap_ms, ENC_STOPPED_WATCHDOG_MAX_MS));
+    enc_move_gap_ms_ = std::max(enc_move_gap_ms_, clamped_gap);
+  }
+  // A step that carries on in the same direction soon after a stop may mean the stop came too
+  // early on a slow door. Wait the full cap until a gap inside this move has been measured.
+  if (resumed)
+  {
+    enc_resumed_ = true;
   }
 
   ESP_LOGD(TAG, "Step=%d min=%d max=%d", raw, enc_min_, enc_max_);
@@ -340,7 +380,10 @@ static void on_encoder_update(int16_t raw)
     // Doing this just in case we ever need to put it back.
 
     // Check if the door moved in the opposite direction from what was commanded.
-    if (enc_intended_dir_ != DIR_NONE)
+    // Only judge a direction the encoder has confirmed: right after a move ends, the old
+    // direction stays latched until the stopped watchdog fires, and the first step of a new
+    // move in the commanded direction would otherwise look wrong.
+    if (enc_intended_dir_ != DIR_NONE && enc_last_dir_ == enc_travel_dir_)
     {
       static uint16_t wrong_dir_count = 0;
       bool correct = (instant_motion == GarageDoorCurrentState::CURR_OPENING) == (enc_intended_dir_ == DIR_OPENING);
@@ -389,7 +432,6 @@ static void on_encoder_update(int16_t raw)
   }
 
   // (Re-)arm stopped watchdog
-  enc_last_pulse_ms_ = _millis();
   enc_watchdog_armed_ = true;
 }
 
@@ -431,6 +473,14 @@ static void check_encoder_stopped()
   // Clear enc_travel_dir_ now so the next move starts with a fresh latch.
   enc_travel_dir_ = DIR_NONE;
   enc_reverse_count_ = 0;
+  enc_resumed_ = false;
+  // The largest step gap of this move sizes the watchdog of the next one; a move with no
+  // measured gap (a single step) keeps the previous value.
+  if (enc_move_gap_ms_ != 0)
+  {
+    enc_step_gap_ms_ = enc_move_gap_ms_;
+    enc_move_gap_ms_ = 0;
+  }
   // Clear enc_intended_dir_ so a stale intent from a previous ratgdo command
   // cannot trigger the wrong-direction correction on a subsequent wall-control command
   enc_intended_dir_ = DIR_NONE;
@@ -638,7 +688,7 @@ void encoder_loop()
     enc_delta = 0;
     interrupts();
     if (delta != 0)
-      on_encoder_update((int16_t)(enc_last_ + delta));
+      on_encoder_update((int16_t)(enc_last_ + delta), now);
   }
 
   // Stopped watchdog
@@ -646,7 +696,7 @@ void encoder_loop()
   // top of this function, since on_encoder_update() above may have taken
   // long enough (e.g. Debug-level logging) that enc_last_pulse_ms_ ends up
   // greater than the stale `now`, underflowing this unsigned subtraction.
-  if (enc_watchdog_armed_ && (_millis() - enc_last_pulse_ms_ >= ENC_STOPPED_WATCHDOG_MS))
+  if (enc_watchdog_armed_ && (_millis() - enc_last_pulse_ms_ >= encoder_stopped_watchdog_ms()))
   {
     enc_watchdog_armed_ = false;
     check_encoder_stopped();
@@ -669,6 +719,10 @@ void reset_encoder_cal()
   enc_reverse_count_ = 0;
   enc_intended_dir_ = DIR_NONE;
   enc_dir_correction_pending_ = false;
+  enc_last_pulse_ms_ = 0;
+  enc_step_gap_ms_ = 0;
+  enc_move_gap_ms_ = 0;
+  enc_resumed_ = false;
   enc_watchdog_armed_ = false;
 
   EncCalBlob b = {};
