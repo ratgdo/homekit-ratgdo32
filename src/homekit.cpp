@@ -17,6 +17,8 @@
 #ifdef ESP8266
 #include <arduino_homekit_server.h>
 #include <ESP8266WiFi.h>
+#else
+#include <esp_wifi.h>
 #endif // ESP8266
 
 // RATGDO project includes
@@ -358,6 +360,25 @@ static DEV_Stop *stopDoor;
 #ifdef RATGDO_ENCODER
 static DEV_ManuallyOperated *manuallyOperatedSensor;
 #endif
+
+// Limit the memory used by received WiFi packets. Each dynamic receive buffer is over 2KB, no matter
+// how small the packet, and Arduino hard codes a maximum of 32. On a busy network a burst of packets
+// (e.g. mDNS) could take over 70KB, almost all of our free heap. Arduino has no setting for this, so
+// intercept esp_wifi_init() using the linker --wrap option, see platformio.ini
+const int WIFI_MAX_DYNAMIC_RX_BUFFERS = 16;
+
+extern "C" esp_err_t __real_esp_wifi_init(const wifi_init_config_t *config);
+extern "C" esp_err_t __wrap_esp_wifi_init(const wifi_init_config_t *config)
+{
+    if (!config)
+        return __real_esp_wifi_init(config);
+
+    wifi_init_config_t cfg = *config;
+    // zero means no limit
+    if (cfg.dynamic_rx_buf_num == 0 || cfg.dynamic_rx_buf_num > WIFI_MAX_DYNAMIC_RX_BUFFERS)
+        cfg.dynamic_rx_buf_num = WIFI_MAX_DYNAMIC_RX_BUFFERS;
+    return __real_esp_wifi_init(&cfg);
+}
 
 // Buffer to hold all IPv6 addresses as a single string
 char ipv6_addresses[LWIP_IPV6_NUM_ADDRESSES * IP6ADDR_STRLEN_MAX] = {0};
