@@ -11,6 +11,7 @@
 #ifdef RATGDO32_DISCO
 // C/C++ language includes
 #include <bitset>
+#include <new>
 
 // Arduino includes
 #include <Wire.h>
@@ -29,7 +30,7 @@ static const char *TAG = "ratgdo-vehicle";
 bool vehicle_setup_done = false;
 bool vehicle_setup_error = false;
 
-VL53L4CX distanceSensor(&Wire, SENSOR_SHUTDOWN_PIN);
+static std::unique_ptr<VL53L4CX> distanceSensor;
 
 static const int32_t MIN_DISTANCE = 25; // ignore bugs crawling on the distance sensor
 
@@ -55,8 +56,6 @@ void calculatePresence(int32_t distance);
 
 void setup_vehicle()
 {
-    VL53L4CX_Error rc = VL53L4CX_ERROR_NONE;
-
     if (vehicle_setup_done || vehicle_setup_error)
         return;
 
@@ -68,27 +67,50 @@ void setup_vehicle()
         vehicle_setup_error = true;
         return;
     }
-    distanceSensor.begin();
-    distanceSensor.VL53L4CX_Off();
-    rc = distanceSensor.InitSensor(0x59);
+
+    auto failSetup = []()
+    {
+        if (distanceSensor)
+        {
+            distanceSensor->end();
+            distanceSensor.reset();
+        }
+        if (!Wire.end())
+            ESP_LOGE(TAG, "Failed to shut down I2C");
+        vehicle_setup_error = true;
+    };
+
+    distanceSensor.reset(new (std::nothrow) VL53L4CX(&Wire, SENSOR_SHUTDOWN_PIN));
+
+    if (!distanceSensor)
+    {
+        ESP_LOGE(TAG, "Failed to allocate VL53L4CX");
+        failSetup();
+        return;
+    }
+
+    distanceSensor->begin();
+    distanceSensor->VL53L4CX_Off();
+
+    VL53L4CX_Error rc = distanceSensor->InitSensor(0x59);
     if (rc != VL53L4CX_ERROR_NONE)
     {
         ESP_LOGE(TAG, "VL53L4CX failed to initialize error: %d", rc);
-        vehicle_setup_error = true;
+        failSetup();
         return;
     }
-    rc = distanceSensor.VL53L4CX_SetDistanceMode(VL53L4CX_DISTANCEMODE_LONG);
+    rc = distanceSensor->VL53L4CX_SetDistanceMode(VL53L4CX_DISTANCEMODE_LONG);
     if (rc != VL53L4CX_ERROR_NONE)
     {
         ESP_LOGE(TAG, "VL53L4CX_SetDistanceMode error: %d", rc);
-        vehicle_setup_error = true;
+        failSetup();
         return;
     }
-    rc = distanceSensor.VL53L4CX_StartMeasurement();
+    rc = distanceSensor->VL53L4CX_StartMeasurement();
     if (rc != VL53L4CX_ERROR_NONE)
     {
         ESP_LOGE(TAG, "VL53L4CX_StartMeasurement error: %d", rc);
-        vehicle_setup_error = true;
+        failSetup();
         return;
     }
 
@@ -106,10 +128,10 @@ void vehicle_loop()
 
     uint8_t dataReady = 0;
     VL53L4CX_Error err = VL53L4CX_ERROR_NONE;
-    if (((err = distanceSensor.VL53L4CX_GetMeasurementDataReady(&dataReady)) == VL53L4CX_ERROR_NONE) && (dataReady > 0))
+    if (((err = distanceSensor->VL53L4CX_GetMeasurementDataReady(&dataReady)) == VL53L4CX_ERROR_NONE) && (dataReady > 0))
     {
         VL53L4CX_MultiRangingData_t distanceData;
-        if ((err = distanceSensor.VL53L4CX_GetMultiRangingData(&distanceData)) == VL53L4CX_ERROR_NONE)
+        if ((err = distanceSensor->VL53L4CX_GetMultiRangingData(&distanceData)) == VL53L4CX_ERROR_NONE)
         {
             if (distanceData.NumberOfObjectsFound > 0)
             {
@@ -169,7 +191,7 @@ void vehicle_loop()
                 calculatePresence(distance);
             }
             // And start the sensor measuring again...
-            distanceSensor.VL53L4CX_ClearInterruptAndStartMeasurement();
+            distanceSensor->VL53L4CX_ClearInterruptAndStartMeasurement();
         }
         else
         {
