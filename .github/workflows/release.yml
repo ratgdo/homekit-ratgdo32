@@ -86,7 +86,7 @@ jobs:
           dir: docs/
           commit_message: "Upload Latest manifest.json for ${{ steps.tag.outputs.latestTag }}"
 
-      - uses: actions/cache@v3
+      - uses: actions/cache@v4
         with:
           path: |
             ~/.cache/pip
@@ -101,7 +101,6 @@ jobs:
         run: |
             pip install --upgrade pip
             pip install --upgrade platformio
-
       - name: Build PlatformIO Project
         run: pio run -e ratgdo_esp32dev
 
@@ -109,7 +108,6 @@ jobs:
         run: |
           cd .pio/build/ratgdo_esp32dev
           md5sum firmware.bin | awk '{print $1}' > firmware.md5
-
       - name: Rename Firmware Files
         run: |
           mv .pio/build/ratgdo_esp32dev/firmware.bin .pio/build/ratgdo_esp32dev/homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.firmware.bin
@@ -117,7 +115,6 @@ jobs:
           mv .pio/build/ratgdo_esp32dev/partitions.bin .pio/build/ratgdo_esp32dev/homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.partitions.bin
           mv .pio/build/ratgdo_esp32dev/firmware.elf .pio/build/ratgdo_esp32dev/homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.elf
           mv .pio/build/ratgdo_esp32dev/firmware.md5 .pio/build/ratgdo_esp32dev/homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.firmware.md5
-
       - name: Attach Bundle - firmware.bin
         uses: AButler/upload-release-assets@v3.0
         with:
@@ -139,13 +136,6 @@ jobs:
           name: homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.firmware.bin
           path: |
             .pio/build/ratgdo_esp32dev/*.firmware.bin
-
-      - name: Download firmware.bin
-        uses: actions/download-artifact@v4
-        with:
-          name: homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.firmware.bin
-          path: |
-            docs/firmware/
 
       - name: Attach Bundle - bootloader.bin
         uses: AButler/upload-release-assets@v3.0
@@ -169,13 +159,6 @@ jobs:
           path: |
             .pio/build/ratgdo_esp32dev/*.bootloader.bin
 
-      - name: Download bootloader.bin
-        uses: actions/download-artifact@v4
-        with:
-          name: homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.bootloader.bin
-          path: |
-            docs/firmware/
-
       - name: Attach Bundle - partitions.bin
         uses: AButler/upload-release-assets@v3.0
         with:
@@ -197,13 +180,6 @@ jobs:
           name: homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.partitions.bin
           path: |
             .pio/build/ratgdo_esp32dev/*.partitions.bin
-
-      - name: Download partitions.bin
-        uses: actions/download-artifact@v4
-        with:
-          name: homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.partitions.bin
-          path: |
-            docs/firmware/
             
       - name: Attach Bundle - Firmware.md5
         uses: AButler/upload-release-assets@v3.0
@@ -226,13 +202,6 @@ jobs:
           name: homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.firmware.md5
           path: |
             .pio/build/ratgdo_esp32dev/*.firmware.md5
-
-      - name: Download firmware.md5
-        uses: actions/download-artifact@v4
-        with:
-          name: homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.firmware.md5
-          path: |
-            docs/firmware/
   
       - name: Attach Bundle - Firmware.elf
         uses: AButler/upload-release-assets@v3.0
@@ -255,13 +224,6 @@ jobs:
           name: homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.elf
           path: |
             .pio/build/ratgdo_esp32dev/*.elf
-
-      - name: Download Firmware.elf
-        uses: actions/download-artifact@v4
-        with:
-          name: homekit-ratgdo32-${{ steps.tag.outputs.latestTag }}.elf
-          path: |
-            docs/firmware/
 
       - name: Sleep for 2 minutes before pubhsing to Discord
         run: sleep 120s
