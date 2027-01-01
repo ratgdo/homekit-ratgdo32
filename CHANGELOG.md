@@ -4,7 +4,7 @@
 
 All notable changes to `homekit-ratgdo32` will be documented in this file. This project tries to adhere to [Semantic Versioning](http://semver.org/).
 
-## v3.5.8 (2027-01-??)
+## v3.6.0 (2027-01-01)
 
 **NOTE** If updating from version 3.5.5 you must disable password required setting (if set).  You can re-enable it after update completes.
 
